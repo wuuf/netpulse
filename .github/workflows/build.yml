@@ -1,0 +1,117 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RUST_VERSION: "1.101.0"
+
+jobs:
+  macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Rust einrichten
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal -c clippy -c rustfmt \
+            -t aarch64-apple-darwin -t x86_64-apple-darwin
+          rustup default "$RUST_VERSION"
+      - name: Prüfen und testen
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+      - name: Zertifikat laden
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+          NOTARY_KEY_P8: ${{ secrets.MACOS_NOTARY_KEY_P8 }}
+          KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          ISSUER: ${{ secrets.MACOS_NOTARY_ISSUER }}
+        run: |
+          if [[ -z "$CERTIFICATE" ]]; then
+            echo "::warning::Kein Zertifikat hinterlegt, die .dmg wird nur ad hoc signiert."
+            exit 0
+          fi
+          keychain="$RUNNER_TEMP/build.keychain-db"
+          password=$(uuidgen)
+          echo "$CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" \
+            -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain"
+          security list-keychains -d user -s "$keychain" login.keychain-db
+          rm "$RUNNER_TEMP/certificate.p12"
+          echo "SIGN_IDENTITY=$IDENTITY" >> "$GITHUB_ENV"
+          if [[ -n "$NOTARY_KEY_P8" ]]; then
+            echo "$NOTARY_KEY_P8" > "$RUNNER_TEMP/notary.p8"
+            {
+              echo "NOTARY_KEY=$RUNNER_TEMP/notary.p8"
+              echo "NOTARY_KEY_ID=$KEY_ID"
+              echo "NOTARY_ISSUER=$ISSUER"
+            } >> "$GITHUB_ENV"
+          fi
+      - name: App und .dmg bauen
+        run: scripts/bundle-macos.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: netpulse-macos
+          path: dist/*.dmg
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-2025
+    strategy:
+      matrix:
+        include:
+          - { target: x86_64-pc-windows-msvc, arch: x64 }
+          - { target: aarch64-pc-windows-msvc, arch: arm64 }
+    steps:
+      - uses: actions/checkout@v7
+      - name: Rust einrichten
+        run: |
+          rustup toolchain install $env:RUST_VERSION --profile minimal -c clippy -t ${{ matrix.target }}
+          rustup default $env:RUST_VERSION
+      - name: Prüfen und testen
+        if: matrix.arch == 'x64'
+        run: |
+          cargo clippy --locked --all-targets -- -D warnings
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test --locked
+      - name: .exe und .msi bauen
+        run: scripts/package-windows.ps1 -Target ${{ matrix.target }} -Arch ${{ matrix.arch }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: netpulse-windows-${{ matrix.arch }}
+          path: |
+            dist/*.exe
+            dist/*.msi
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [macos, windows]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Release-Entwurf anlegen
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --draft --generate-notes

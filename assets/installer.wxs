@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Installation nur für den aktuellen Benutzer, daher ohne Administratorrechte. -->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*" Name="NetPulse" Language="1031" Codepage="1252" Version="$(var.Version)"
+           Manufacturer="NetPulse" UpgradeCode="5B0C2B0E-7C0D-4E0B-9B55-6D1B7C5E2A41">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser" SummaryCodepage="1252" />
+    <MajorUpgrade DowngradeErrorMessage="Eine neuere Version von NetPulse ist bereits installiert." />
+    <MediaTemplate EmbedCab="yes" />
+    <Icon Id="AppIcon" SourceFile="assets\icon.ico" />
+    <Property Id="ARPPRODUCTICON" Value="AppIcon" />
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="ProgramsFolder" Name="Programs">
+          <Directory Id="INSTALLDIR" Name="NetPulse">
+            <Component Id="Application" Guid="0E0A3D0B-4F0B-4D35-8E43-0C0D7D3C6B52">
+              <File Id="NetPulseExe" Name="netpulse.exe" Source="$(var.Exe)" />
+              <RegistryValue Root="HKCU" Key="Software\NetPulse" Name="Installed" Type="integer"
+                             Value="1" KeyPath="yes" />
+              <RemoveFolder Id="RemoveInstallDir" On="uninstall" />
+              <RemoveFolder Id="RemoveProgramsDir" Directory="ProgramsFolder" On="uninstall" />
+            </Component>
+          </Directory>
+        </Directory>
+      </Directory>
+      <Directory Id="ProgramMenuFolder">
+        <Component Id="StartMenu" Guid="B8C9E8F0-5B2E-4D5C-A7D8-3F6E5F0C9A13">
+          <Shortcut Id="StartMenuShortcut" Name="NetPulse" Target="[INSTALLDIR]netpulse.exe"
+                    WorkingDirectory="INSTALLDIR" Icon="AppIcon" />
+          <RegistryValue Root="HKCU" Key="Software\NetPulse" Name="Shortcut" Type="integer"
+                         Value="1" KeyPath="yes" />
+        </Component>
+      </Directory>
+    </Directory>
+
+    <Feature Id="Main" Level="1">
+      <ComponentRef Id="Application" />
+      <ComponentRef Id="StartMenu" />
+    </Feature>
+  </Product>
+</Wix>
